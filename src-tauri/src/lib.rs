@@ -6,6 +6,8 @@
 // mechanical pass.
 #![allow(unreachable_pub)]
 
+mod app_routes;
+mod discovery;
 mod cmd;
 pub mod config;
 mod constants;
@@ -52,10 +54,7 @@ mod app_init {
             .plugin(tauri_plugin_notification::init())
             .plugin(
                 tauri_plugin_updater::Builder::new()
-                    .default_version_comparator(|current, release| {
-                        release.version > current
-                            || core::updater::is_build_to_stable(&current.to_string(), &release.version.to_string())
-                    })
+                    .default_version_comparator(|_, _| false)
                     .build(),
             )
             .plugin(tauri_plugin_clipboard_manager::init())

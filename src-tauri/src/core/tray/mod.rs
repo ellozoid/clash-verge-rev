@@ -362,7 +362,7 @@ impl Tray {
             return Ok(());
         };
 
-        logging_error!(Type::Tray, tray.set_tooltip(Some(&tooltip)));
+        logging_error!(Type::Tray, tray.set_tooltip(Some(crate::app_routes::tooltip(&tooltip))));
 
         Ok(())
     }

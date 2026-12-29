@@ -270,6 +270,8 @@ pub async fn render_runtime_config(
         clash_verge_profile_script::execute,
     )
     .await;
+    let mut config = config;
+    crate::app_routes::apply(&mut config)?;
     notify_discarded_keys(discarded_keys);
 
     Ok((config, exists_keys, logs, dns_override))
