@@ -119,3 +119,84 @@ export function updateMembers(settings: RouteSettings, servers: string[]) {
     })),
   }
 }
+
+// Keep only cumulative bytes by route ID. Active socket identities never leave memory.
+export function trafficCounter(startTime: number) {
+  let previous = new Map<string, number>()
+  return (
+    apps: AppRoute[],
+    connections: IConnectionsItem[],
+    totals: Map<string, number>,
+  ) => {
+    const paths = new Map(
+      apps.flatMap((a) => a.paths.map((p) => [pathKey(p), a.id] as const)),
+    )
+    const next = new Map<string, number>()
+    let changed = false
+    for (const c of connections) {
+      const owner = paths.get(pathKey(c.metadata.processPath || ''))
+      if (!owner) continue
+      const bytes = c.download + c.upload
+      if (!Number.isSafeInteger(bytes) || bytes < 0) continue
+      const old =
+        previous.get(c.id) ?? (Date.parse(c.start) < startTime ? bytes : 0)
+      next.set(c.id, bytes)
+      if (bytes <= old) continue
+      totals.set(owner, (totals.get(owner) ?? 0) + bytes - old)
+      changed = true
+    }
+    previous = next
+    return changed
+  }
+}
+
+// Only replace a country pool after stable, nonempty observations. Never redirect
+// a missing fixed selection or change relative priority just because API order shifted.
+export function refreshedPools(
+  s: RouteSettings,
+  names: string[],
+): RouteSettings | undefined {
+  if (!s.active || !names.length) return
+  const catalog = new Set(names)
+  const next = updateMembers(s, names)
+  let changed = false
+  const apps = s.apps.map((app, i) => {
+    if (!app.enabled || (app.server && app.policy !== 'country')) return app
+    const members = next.apps[i].members
+    if (!members.length) return app
+    const old = new Set(app.members)
+    if (old.size === members.length && members.every((n) => old.has(n)))
+      return app
+    changed = true
+    return {
+      ...app,
+      members: [
+        ...app.members.filter((n) => catalog.has(n) && members.includes(n)),
+        ...members.filter((n) => !old.has(n)).sort(),
+      ],
+    }
+  })
+  return changed ? { ...s, apps } : undefined
+}
+
+export type RouteFailure = {
+  time: number
+  reason: 'core' | 'direct' | 'server' | 'refresh' | 'mode'
+  count: number
+}
+export function parseFailures(value: unknown): RouteFailure[] {
+  if (!Array.isArray(value)) return []
+  return value
+    .filter(
+      (v) =>
+        v &&
+        Number.isSafeInteger(v.time) &&
+        v.time > 0 &&
+        v.time < 8640000000000000 &&
+        ['core', 'direct', 'server', 'refresh', 'mode'].includes(v.reason) &&
+        Number.isSafeInteger(v.count) &&
+        v.count > 0,
+    )
+    .slice(0, 20)
+    .map(({ time, reason, count }) => ({ time, reason, count }))
+}

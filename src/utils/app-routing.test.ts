@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  parseFailures,
+  refreshedPools,
+  trafficCounter,
   collectStats,
   countryCode,
   countryLabel,
@@ -88,5 +91,75 @@ describe('route evidence', () => {
       matches: [],
       mismatch: false,
     })
+  })
+})
+
+describe('app routing persistence', () => {
+  const app = {
+    id: 'a',
+    paths: ['C:/Apps/B.exe'],
+    name: 'B',
+    enabled: true,
+    country: 'DE',
+    policy: 'country' as const,
+    server: 'DE old',
+    backup: '',
+    members: ['DE 2', 'DE 1'],
+  }
+  const settings: RouteSettings = {
+    active: true,
+    mode: 'selected',
+    defaultServer: '',
+    favorites: [],
+    interval: 20,
+    apps: [app],
+  }
+  it('updates eligible country pools without reprioritizing or following a rename', () => {
+    expect(refreshedPools(settings, ['DE 1', 'DE 2'])).toBeUndefined()
+    expect(refreshedPools(settings, ['NL 1'])).toBeUndefined()
+    expect(
+      refreshedPools(settings, ['DE 3', 'DE 1', 'NL 4'])?.apps[0],
+    ).toMatchObject({ members: ['DE 1', 'DE 3'], server: 'DE old' })
+    expect(
+      refreshedPools({ ...settings, apps: [{ ...app, policy: 'block' }] }, [
+        'DE 3',
+      ]),
+    ).toBeUndefined()
+    expect(
+      refreshedPools({ ...settings, active: false }, ['DE 3']),
+    ).toBeUndefined()
+  })
+  it('counts increments and new flows once, even after restarting the monitor', () => {
+    const totals = new Map<string, number>()
+    const row = (download: number, start = 101) =>
+      ({
+        metadata: { processPath: 'c:/apps/b.exe' },
+        upload: 10,
+        download,
+        id: 'flow',
+        start: new Date(start).toISOString(),
+      }) as IConnectionsItem
+    const sample = trafficCounter(100)
+    sample([app], [row(10)], totals)
+    sample([app], [row(10)], totals)
+    sample([app], [row(35)], totals)
+    expect(totals.get('a')).toBe(45)
+    const again = trafficCounter(200)
+    again([app], [row(35)], totals)
+    again([app], [row(45)], totals)
+    again([app], [], totals)
+    again([app], [row(15, 210)], totals)
+    expect(totals.get('a')).toBe(80)
+  })
+  it('persists only validated aggregate failure fields with a finite history', () => {
+    expect(parseFailures(null)).toEqual([])
+    const item = { time: 12345, reason: 'server', count: 2 }
+    expect(
+      parseFailures([
+        { ...item, reason: 'raw error' },
+        { ...item, text: 'untrusted' },
+      ]),
+    ).toEqual([item])
+    expect(parseFailures(Array(40).fill(item))).toHaveLength(20)
   })
 })

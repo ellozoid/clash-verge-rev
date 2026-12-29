@@ -356,6 +356,11 @@ impl CoreManager {
 
     pub(crate) async fn start_core_during_config_update(&self) -> Result<()> {
         let _life = self.lifecycle_lock.lock().await;
+        self.start_core_locked().await
+    }
+
+    /// The caller owns the config update slot and lifecycle lock, in that order.
+    pub(super) async fn start_core_locked(&self) -> Result<()> {
         run_core_start_transition(
             || self.start_core_inner(),
             || {
@@ -742,6 +747,9 @@ impl CoreManager {
     }
 
     async fn controlled_stop_core_with_intent(&self, proxy_intent: ProxyStopIntent) -> Result<()> {
+        // Even a stop while the process is already down cancels any queued retries.
+        #[cfg(windows)]
+        self.recovery.lock().invalidate();
         let running_mode = *self.get_running_mode();
         run_controlled_stop_transition(
             cfg!(target_os = "macos"),

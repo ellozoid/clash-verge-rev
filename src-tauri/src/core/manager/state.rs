@@ -438,6 +438,10 @@ impl CoreManager {
         drop(process);
         proxy_control::stop_guard().await;
         self.core_stopped();
+        // Only a process that still owned this session can reach here. A controlled
+        // stop removes it first and stale exit notifications fail the generation check.
+        #[cfg(windows)]
+        self.schedule_route_recovery();
         #[cfg(target_os = "macos")]
         crate::utils::resolve::dns::sync_public_dns().await;
     }

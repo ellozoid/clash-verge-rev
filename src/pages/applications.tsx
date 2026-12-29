@@ -36,7 +36,13 @@ import { closeConnection } from 'tauri-plugin-mihomo-api'
 import { BasePage } from '@/components/base'
 import { useConnectionData } from '@/hooks/use-connection-data'
 import { useRouteHealth } from '@/hooks/use-route-health'
-import { saveRoutes, discoverApps, routeExitIp } from '@/services/cmds'
+import {
+  restartCore,
+  readRoutes,
+  saveRoutes,
+  discoverApps,
+  routeExitIp,
+} from '@/services/cmds'
 import { mutate } from '@/services/mutate'
 import {
   type AppRoute,
@@ -193,8 +199,8 @@ export default function ApplicationsPage() {
         id: 'app-routing',
         errorNotice: false,
       })
-      setSaved(next)
-      setChanges(next)
+      setSaved(await readRoutes())
+      setChanges(undefined)
     } catch (e) {
       setError(String(e))
     } finally {
@@ -275,6 +281,29 @@ export default function ApplicationsPage() {
     )
   }
   const direct = health.checks.get('DIRECT')?.delay
+  const reasons = {
+    core: tr('Mihomo API unavailable', 'API Mihomo недоступен'),
+    mode: tr('TUN or Rule mode disabled', 'Выключен TUN или режим правил'),
+    direct: tr('Direct HTTPS check failed', 'Не прошла прямая проверка HTTPS'),
+    server: tr('Failed VPN HTTPS checks', 'Проверки HTTPS через VPN не прошли'),
+    refresh: tr(
+      'Could not update country pools',
+      'Не удалось обновить список серверов страны',
+    ),
+  }
+  async function recover() {
+    setBusy(true)
+    try {
+      await mutate(restartCore, { id: 'restart-core', errorNotice: false })
+    } catch {
+      setError(
+        tr('Could not restart Mihomo', 'Не удалось перезапустить Mihomo'),
+      )
+    } finally {
+      setBusy(false)
+      health.check()
+    }
+  }
   const labels = {
     off: tr('Off', 'Выключено'),
     missing: tr('Unavailable', 'Недоступно'),
@@ -288,35 +317,42 @@ export default function ApplicationsPage() {
   const rows = s.apps
     .map((a) => {
       const group = 'AR-' + a.id
-      const target = health.groups.get(group) || a.server
+      const target = health.groups.get(group) ?? ''
       const probe = health.checks.get(target)
       const stats = collectStats(a.paths, connections, group, [target])
+      stats.total = health.totals.get(a.id) ?? 0
       const status: keyof typeof labels =
         s !== saved
           ? 'pending'
           : !s.active || !a.enabled
             ? 'off'
-            : health.core === null
-              ? 'missing'
-              : !health.core?.tun || !health.core.rule
-                ? 'unstable'
-                : health.checking
-                  ? 'checking'
-                  : !target || !catalog.includes(target) || probe?.delay === 0
-                    ? 'missing'
-                    : stats.mismatch
+            : health.core === undefined
+              ? 'checking'
+              : health.core === null
+                ? 'missing'
+                : !health.core?.tun || !health.core.rule
+                  ? 'unstable'
+                  : health.checking
+                    ? 'checking'
+                    : target === 'DIRECT'
                       ? 'unstable'
-                      : !stats.matches.length &&
-                          programs?.length &&
-                          a.paths.every(
-                            (p) => index.get(pathKey(p))?.running === false,
-                          )
-                        ? 'idle'
-                        : !stats.matches.length || !probe
-                          ? 'unknown'
-                          : probe.delay > 1000
-                            ? 'unstable'
-                            : 'ok'
+                      : !target ||
+                          !catalog.includes(target) ||
+                          probe?.delay === 0
+                        ? 'missing'
+                        : stats.mismatch
+                          ? 'unstable'
+                          : !stats.matches.length &&
+                              programs?.length &&
+                              a.paths.every(
+                                (p) => index.get(pathKey(p))?.running === false,
+                              )
+                            ? 'idle'
+                            : !stats.matches.length || !probe
+                              ? 'unknown'
+                              : probe.delay > 1000
+                                ? 'unstable'
+                                : 'ok'
       return { a, stats, status, probe, target }
     })
     .filter(
@@ -425,7 +461,9 @@ export default function ApplicationsPage() {
             />
             <Chip
               size="small"
-              label={'TUN ' + (health.core?.tun ? 'ON' : 'OFF')}
+              label={
+                'TUN ' + (!health.core ? '—' : health.core.tun ? 'ON' : 'OFF')
+              }
               color={health.core?.tun ? 'success' : 'default'}
             />
             <Chip
@@ -459,11 +497,32 @@ export default function ApplicationsPage() {
               ))}
             </TextField>
           </Box>
+          {health.core === null && (
+            <Alert
+              severity="error"
+              action={
+                <Button
+                  disabled={busy || health.checking}
+                  onClick={() => void recover()}
+                >
+                  {tr('Restart core', 'Перезапустить ядро')}
+                </Button>
+              }
+            >
+              {tr(
+                'Mihomo did not respond. Traffic may bypass VPN.',
+                'Mihomo не отвечает. Трафик может идти в обход VPN.',
+              )}
+            </Alert>
+          )}
           {health.history.length > 0 && (
             <details>
               <summary>{tr('Failed checks', 'Ошибки проверок')}</summary>
-              {Array.from(new Set(health.history)).map((line) => (
-                <div key={line}>{line}</div>
+              {health.history.map(({ time, reason, count }) => (
+                <div key={time + '-' + reason}>
+                  {new Date(time).toLocaleString()} · {reasons[reason]}{' '}
+                  {count > 1 ? ' × ' + count : ''}
+                </div>
               ))}
             </details>
           )}
@@ -543,8 +602,8 @@ export default function ApplicationsPage() {
         </Box>
         <Typography variant="caption" color="text.secondary">
           {tr(
-            'Country is inferred from server names. Speeds and totals cover active connections. VPN off sends listed apps directly.',
-            'Страна определена по названию сервера. Скорость и объём указаны для активных соединений. При выключенном VPN приложение идёт напрямую.',
+            'Country is inferred from server names. Totals cover traffic observed while routing is active. VPN off sends listed apps directly.',
+            'Страна определена по названию сервера. Объём учитывает замеченный трафик при включённой маршрутизации. При выключенном VPN приложение идёт напрямую.',
           )}
         </Typography>
         {rows.map(({ a, stats, status, probe, target }) => (

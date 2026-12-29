@@ -203,7 +203,16 @@ pub(crate) async fn download_subscription(
         && let Some(handle) = crate::APP_HANDLE.get()
     {
         use tauri_plugin_notification::NotificationExt as _;
-        let summary = result.skipped.iter().take(6).cloned().collect::<Vec<_>>().join(", ");
+        let mut counts = std::collections::BTreeMap::new();
+        for entry in &result.skipped {
+            let reason = entry.split_once(' ').map_or("invalid link", |(_, reason)| reason);
+            *counts.entry(reason).or_insert(0usize) += 1;
+        }
+        let summary = counts
+            .into_iter()
+            .map(|(reason, n)| format!("{n} × {reason}"))
+            .collect::<Vec<_>>()
+            .join(", ");
         let _ = handle
             .notification()
             .builder()

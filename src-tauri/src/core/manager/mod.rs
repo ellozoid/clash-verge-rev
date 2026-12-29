@@ -1,6 +1,8 @@
 mod config;
 pub(crate) use config::ConfigUpdateGuard;
 mod lifecycle;
+#[cfg(windows)]
+mod recovery;
 mod state;
 
 use anyhow::Result;
@@ -87,6 +89,8 @@ pub struct CoreManager {
     /// racing every other test for one process-wide Running Mode.
     run_state: &'static RunStateStore<RealEnv>,
     sidecar: parking_lot::Mutex<state::SidecarSession>,
+    #[cfg(windows)]
+    recovery: parking_lot::Mutex<recovery::RecoveryState>,
     last_update: ArcSwapOption<Instant>,
     config_update_in_progress: AtomicBool,
     core_readiness_state: AtomicU64,
@@ -101,6 +105,8 @@ impl Default for CoreManager {
         Self {
             run_state: &RUN_STATE,
             sidecar: parking_lot::Mutex::default(),
+            #[cfg(windows)]
+            recovery: parking_lot::Mutex::default(),
             last_update: ArcSwapOption::new(None),
             config_update_in_progress: AtomicBool::new(false),
             core_readiness_state: AtomicU64::new(0),

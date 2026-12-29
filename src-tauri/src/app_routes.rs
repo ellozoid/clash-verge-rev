@@ -2,7 +2,11 @@ use crate::{core::CoreManager, utils::dirs};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_yaml_ng::{Mapping, Value};
-use std::{collections::HashSet, fs, io::ErrorKind};
+use std::{
+    collections::{BTreeMap, HashSet},
+    fs,
+    io::ErrorKind,
+};
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -13,6 +17,8 @@ struct Settings {
     interval: u32,
     favorites: Vec<String>,
     apps: Vec<Route>,
+    #[serde(default)]
+    identities: BTreeMap<String, String>,
 }
 #[derive(Serialize, Deserialize)]
 struct Route {
@@ -27,6 +33,10 @@ struct Route {
     members: Vec<String>,
 }
 
+pub(crate) fn is_active() -> bool {
+    read().is_ok_and(|settings| settings.active)
+}
+
 fn read() -> Result<Settings> {
     let file = dirs::app_home_dir()?.join("app-routing.json");
     match fs::read(file) {
@@ -38,6 +48,7 @@ fn read() -> Result<Settings> {
             interval: 20,
             favorites: vec![],
             apps: vec![],
+            identities: BTreeMap::new(),
         }),
         Err(e) => Err(e.into()),
     }
@@ -46,8 +57,15 @@ fn read() -> Result<Settings> {
 #[tauri::command]
 #[specta::specta]
 pub async fn app_routes() -> Result<String, String> {
+    let runtime = crate::config::Config::runtime().await.latest_arc();
     read()
-        .and_then(|s| Ok(serde_json::to_string(&s)?))
+        .and_then(|mut s| {
+            if let Some(config) = runtime.config.as_ref() {
+                s.resolve(config);
+            }
+            s.identities.clear();
+            Ok(serde_json::to_string(&s)?)
+        })
         .map_err(|e| e.to_string())
 }
 
@@ -62,9 +80,13 @@ fn persist(settings: &Settings) -> Result<()> {
 async fn save(json: &str) -> Result<()> {
     static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _guard = LOCK.lock().await;
-    let next: Settings = serde_json::from_str(json)?;
+    let mut next: Settings = serde_json::from_str(json)?;
     let old = read()?;
     validate(&next)?;
+    next.identities = old.identities.clone();
+    if let Some(config) = crate::config::Config::runtime().await.latest_arc().config.as_ref() {
+        next.remember(config);
+    }
     persist(&next)?;
     if old.active || next.active {
         let result = CoreManager::global().update_config_forced().await;
@@ -143,8 +165,76 @@ fn pattern(path: &str) -> String {
     out
 }
 
+// Match a renamed node only when exactly one endpoint still has the same
+// transport and address. Never copy credentials into the settings file.
+fn endpoints(config: &Mapping) -> BTreeMap<String, String> {
+    use sha2::{Digest as _, Sha256};
+    config
+        .get("proxies")
+        .and_then(Value::as_sequence)
+        .into_iter()
+        .flatten()
+        .filter_map(|p| {
+            let name = p.get("name")?.as_str()?;
+            let mut h = Sha256::new();
+            for field in ["type", "server", "port", "network", "servername", "sni", "tls"] {
+                let value = p.get(field).unwrap_or(&Value::Null);
+                h.update(serde_json::to_vec(value).ok()?);
+                h.update([0]);
+            }
+            Some((
+                name.to_owned(),
+                h.finalize().iter().map(|b| format!("{b:02x}")).collect::<String>(),
+            ))
+        })
+        .collect()
+}
+
+impl Settings {
+    fn remember(&mut self, config: &Mapping) {
+        let nodes = endpoints(config);
+        let mut ids = BTreeMap::new();
+        let routes = self
+            .apps
+            .iter()
+            .flat_map(|a| [&a.server, &a.backup].into_iter().chain(&a.members));
+        for name in routes.chain(&self.favorites).chain([&self.default_server]) {
+            if let Some(id) = nodes.get(name).or_else(|| self.identities.get(name)) {
+                ids.insert(name.clone(), id.clone());
+            }
+        }
+        self.identities = ids;
+    }
+    fn resolve(&mut self, config: &Mapping) {
+        if self.identities.is_empty() {
+            return;
+        }
+        let nodes = endpoints(config);
+        let fix = |name: &mut String| {
+            if name.is_empty() || nodes.contains_key(name) {
+                return;
+            }
+            let Some(id) = self.identities.get(name) else { return };
+            let mut candidates = nodes.iter().filter(|(_, key)| *key == id);
+            if let Some((replacement, _)) = candidates.next()
+                && candidates.next().is_none()
+            {
+                name.clone_from(replacement);
+            }
+        };
+        fix(&mut self.default_server);
+        self.favorites.iter_mut().for_each(fix);
+        for app in &mut self.apps {
+            fix(&mut app.server);
+            fix(&mut app.backup);
+            app.members.iter_mut().for_each(fix);
+        }
+    }
+}
+
 pub fn apply(config: &mut Mapping) -> Result<()> {
-    let settings = read()?;
+    let mut settings = read()?;
+    settings.resolve(config);
     render(config, &settings)?;
     add_probe(config, &settings)
 }
@@ -357,6 +447,7 @@ mod tests {
         Ok((
             base,
             Settings {
+                identities: BTreeMap::new(),
                 active: true,
                 mode: "selected".into(),
                 apps: vec![route("one", "NL"), route("two", "DE")],
@@ -365,6 +456,24 @@ mod tests {
                 default_server: "DE".into(),
             },
         ))
+    }
+    #[test]
+    fn rename_requires_unique_endpoint() -> Result<()> {
+        let (mut c, mut s) = fixture()?;
+        s.remember(&c);
+        c["proxies"][0]["name"] = "Amsterdam".into();
+        let mut ambiguous = c.clone();
+        let mut twin = c["proxies"][0].clone();
+        twin["name"] = "Duplicate".into();
+        ambiguous["proxies"]
+            .as_sequence_mut()
+            .ok_or_else(|| anyhow::anyhow!("missing proxies"))?
+            .push(twin);
+        s.resolve(&ambiguous);
+        assert_eq!(s.apps[0].server, "NL");
+        s.resolve(&c);
+        assert_eq!(s.apps[0].server, "Amsterdam");
+        Ok(())
     }
     #[test]
     fn independent_routes() -> Result<()> {

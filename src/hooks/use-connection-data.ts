@@ -460,3 +460,8 @@ export const useConnectionSummaryData = (options?: { enabled?: boolean }) => {
     response,
   }
 }
+
+// Reuse the shared socket without forcing the shell to rerender on each frame.
+export const observeRouteTraffic = (
+  onFrame: (rows: IConnectionsItem[]) => void,
+) => subscribeConnectionData(() => onFrame(connectionData.activeConnections))

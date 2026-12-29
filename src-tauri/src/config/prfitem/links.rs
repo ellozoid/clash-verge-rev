@@ -60,14 +60,20 @@ pub(super) fn convert(body: &str) -> Result<Option<Conversion>> {
         if n > 10000 {
             bail!("Too many subscription lines")
         }
-        match parse(line) {
-            Ok((base, mut proxy)) => {
-                let mut name = base.clone();
-                let counter = next.entry(base.clone()).or_insert(1);
-                while !names.insert(name.clone()) {
-                    *counter += 1;
-                    name = format!("{base} ({counter})");
-                }
+        let Ok(url) = Url::parse(line) else {
+            skipped.push(format!("#{n} invalid link"));
+            continue;
+        };
+        // A filtered duplicate must not transfer its saved route to the next node.
+        let base = display_name(&url);
+        let mut name = base.clone();
+        let counter = next.entry(base.clone()).or_insert(1);
+        while !names.insert(name.clone()) {
+            *counter += 1;
+            name = format!("{base} ({counter})");
+        }
+        match parse(&url) {
+            Ok(mut proxy) => {
                 proxy.insert("name".into(), name.into());
                 proxies.push(Value::Mapping(proxy));
             }
@@ -86,8 +92,42 @@ pub(super) fn convert(body: &str) -> Result<Option<Conversion>> {
     Ok(Some(Conversion { yaml, skipped }))
 }
 
-fn parse(line: &str) -> Result<(String, Mapping), &'static str> {
-    let url = Url::parse(line).map_err(|_| "invalid link")?;
+fn display_name(url: &Url) -> String {
+    let name = percent_decode_str(url.fragment().unwrap_or("")).decode_utf8_lossy();
+    if name.trim().is_empty() {
+        let host = url.host_str().unwrap_or_default().trim_matches(['[', ']']);
+        format!("{} {host}", url.scheme())
+    } else {
+        name.trim().to_owned()
+    }
+}
+
+// Neither Mihomo v1.19.36 nor alpha-13b484b implements Xray Finalmask.
+// Dropping fm can yield valid YAML but fail the required server handshake.
+fn check_finalmask(raw: &str) -> Result<(), &'static str> {
+    if raw.trim().is_empty() {
+        return Ok(());
+    }
+    let mask: serde_json::Value = serde_json::from_str(raw).map_err(|_| "invalid Xray Finalmask (fm)")?;
+    let fields = mask.as_object().ok_or("invalid Xray Finalmask (fm)")?;
+    if fields
+        .iter()
+        .all(|(k, v)| matches!(k.as_str(), "tcp" | "udp") && v.as_array().is_some_and(Vec::is_empty))
+    {
+        return Ok(());
+    }
+    if fields
+        .values()
+        .filter_map(|v| v.as_array())
+        .flatten()
+        .any(|entry| entry["type"] == "header-custom")
+    {
+        return Err("Mihomo: unsupported Xray Finalmask (header-custom)");
+    }
+    Err("Mihomo: unsupported Xray Finalmask (fm)")
+}
+
+fn parse(url: &Url) -> Result<Mapping, &'static str> {
     let host = url.host_str().ok_or("missing host")?.trim_matches(['[', ']']);
     let user = percent_decode_str(url.username())
         .decode_utf8()
@@ -95,12 +135,12 @@ fn parse(line: &str) -> Result<(String, Mapping), &'static str> {
     if user.is_empty() || host.is_empty() {
         return Err("missing credentials or host");
     }
-    let name = percent_decode_str(url.fragment().unwrap_or("")).decode_utf8_lossy();
-    let name = if name.trim().is_empty() {
-        format!("{} {host}", url.scheme())
-    } else {
-        name.trim().to_owned()
-    };
+    // Validate every occurrence before converting pairs to a last-value map.
+    for (key, value) in url.query_pairs() {
+        if url.scheme() == "vless" && key == "fm" {
+            check_finalmask(&value)?;
+        }
+    }
     let q: HashMap<_, _> = url.query_pairs().collect();
     let get = |key: &str| q.get(key).map(|v| v.as_ref()).unwrap_or("");
     let mut p = Mapping::new();
@@ -128,7 +168,17 @@ fn parse(line: &str) -> Result<(String, Mapping), &'static str> {
         "vless" => {
             copy("sni", "servername");
             copy("fp", "client-fingerprint");
-            copy("flow", "flow");
+            copy("pcs", "fingerprint");
+            if !get("flow").is_empty() {
+                p.insert("flow".into(), get("flow").to_ascii_lowercase().into());
+            }
+            match get("packetEncoding") {
+                "packet" | "packetaddr" => {
+                    p.insert("packet-addr".into(), true.into());
+                }
+                "" | "xudp" | "none" => {}
+                _ => return Err("unsupported VLESS packet encoding"),
+            }
             if url.password().is_some() || !matches!(get("headerType"), "" | "none") {
                 return Err("unsupported VLESS options");
             }
@@ -145,6 +195,9 @@ fn parse(line: &str) -> Result<(String, Mapping), &'static str> {
                 "" | "none" => {}
                 "tls" | "reality" => {
                     p.insert("tls".into(), true.into());
+                    if get("fp").is_empty() {
+                        p.insert("client-fingerprint".into(), "chrome".into());
+                    }
                     if get("security") == "reality" {
                         if get("pbk").is_empty() {
                             return Err("missing REALITY key");
@@ -204,7 +257,7 @@ fn parse(line: &str) -> Result<(String, Mapping), &'static str> {
     {
         return Err("insecure TLS requested");
     }
-    Ok((name, p))
+    Ok(p)
 }
 
 #[cfg(test)]
@@ -238,6 +291,39 @@ mod tests {
     fn rejects_empty_conversion_without_echoing_input() {
         let result = convert("vless://bad@host.invalid:1?security=tls");
         assert!(result.is_err_and(|e| !e.to_string().contains("host.invalid")));
+    }
+
+    #[test]
+    fn skips_required_finalmask_without_renaming_a_sibling() -> Result<()> {
+        let id = format!("{:032x}", std::process::id());
+        let mask = "%7B%22tcp%22%3A%5B%7B%22type%22%3A%22header-custom%22%7D%5D%7D";
+        let first = format!("vless://{id}@a.invalid:443?type=tcp&security=none&fm={mask}&fm=#Same");
+        let second = format!("vless://{id}@b.invalid:443?type=tcp&security=tls&packetEncoding=packet#Same");
+        let result = convert(&STANDARD.encode(format!("{first}\n{second}")))?
+            .ok_or_else(|| anyhow::anyhow!("not recognized"))?;
+        assert_eq!(
+            result.skipped,
+            ["#1 Mihomo: unsupported Xray Finalmask (header-custom)"]
+        );
+        let profile: Value = serde_yaml_ng::from_str(&result.yaml)?;
+        assert_eq!(profile["proxies"].as_sequence().map(Vec::len), Some(1));
+        let node = &profile["proxies"][0];
+        assert_eq!(node["name"], "Same (2)");
+        assert_eq!(node["packet-addr"], true);
+        assert_eq!(node["client-fingerprint"], "chrome");
+        assert!(
+            convert(&first)
+                .is_err_and(|e| e.to_string().contains("header-custom") && !e.to_string().contains("a.invalid"))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn only_empty_finalmask_settings_are_compatible() {
+        assert!(check_finalmask("").is_ok());
+        assert!(check_finalmask(r#"{"tcp":[],"udp":[]}"#).is_ok());
+        assert!(check_finalmask(r#"{"tcp":[{"type":"unknown"}]}"#).is_err());
+        assert!(check_finalmask("malformed").is_err());
     }
 }
 
@@ -320,8 +406,7 @@ fn xhttp_extra(input: &str, opts: &mut Mapping) -> Result<(), &'static str> {
 #[test]
 fn xhttp_preserves_nested_settings_without_accepting_unknown_security() -> Result<()> {
     let mut opts = Mapping::new();
-    xhttp_extra(r#"{"noGRPCHeader":true,"xmux":{"maxConcurrency":"2-4"}}"#, &mut opts)
-        .map_err(anyhow::Error::msg)?;
+    xhttp_extra(r#"{"noGRPCHeader":true,"xmux":{"maxConcurrency":"2-4"}}"#, &mut opts).map_err(anyhow::Error::msg)?;
     assert_eq!(opts["no-grpc-header"], true);
     assert_eq!(opts["reuse-settings"]["max-concurrency"], "2-4");
     assert!(xhttp_extra(r#"{"downloadSettings":{"security":"unknown"}}"#, &mut opts).is_err());
