@@ -1,3 +1,5 @@
+mod links;
+
 use super::{PrfExtra, PrfItem, PrfOption};
 
 use crate::{
@@ -195,7 +197,25 @@ pub(crate) async fn download_subscription(
         bail!("failed to fetch remote profile with status {status_code}")
     }
 
-    let document = decode_subscription(&url, resp.headers(), resp.text())?;
+    let converted = links::convert(resp.text())?;
+    if let Some(result) = &converted
+        && !result.skipped.is_empty()
+        && let Some(handle) = crate::APP_HANDLE.get()
+    {
+        use tauri_plugin_notification::NotificationExt as _;
+        let summary = result.skipped.iter().take(6).cloned().collect::<Vec<_>>().join(", ");
+        let _ = handle
+            .notification()
+            .builder()
+            .title(format!(
+                "Skipped servers / Пропущено серверов: {}",
+                result.skipped.len()
+            ))
+            .body(summary)
+            .show();
+    }
+    let body = converted.as_ref().map_or_else(|| resp.text(), |v| v.yaml.as_str());
+    let document = decode_subscription(&url, resp.headers(), body)?;
     let extra = document.usage.map(|usage| PrfExtra {
         upload: usage.upload,
         download: usage.download,
@@ -203,7 +223,11 @@ pub(crate) async fn download_subscription(
         expire: usage.expire,
     });
     Ok(DownloadedSubscription {
-        suggested_name: document.filename,
+        suggested_name: if converted.is_some() && !resp.headers().contains_key("content-disposition") {
+            Some("VPN subscription".to_owned())
+        } else {
+            document.filename
+        },
         update_interval_minutes: document.update_interval_minutes,
         home: document.home.map(Into::into),
         body: document.body.into(),
@@ -302,16 +326,7 @@ pub(crate) async fn read_profile_item_file(file: Option<&str>) -> Result<String>
 ///
 /// Incorrect Example: https://example.com/path&param1=value1
 fn fix_dirty_url(input: &str) -> Result<Url> {
-    let mut url = match Url::parse(input) {
-        Ok(u) => u,
-        Err(e) => {
-            return Err(anyhow::anyhow!(
-                "failed to parse subscription URL: {:?}, input: {}",
-                e,
-                help::mask_url(input)
-            ));
-        }
-    };
+    let mut url = Url::parse(input).context("failed to parse subscription URL")?;
 
     if url.query().is_none() && url.path().contains('&') {
         let path = url.path().to_string();
@@ -334,6 +349,51 @@ mod tests {
         io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader},
         net::TcpListener,
     };
+
+    #[tokio::test]
+    async fn uri_subscription_respects_user_agent_and_refreshes() -> Result<()> {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}/subscription", listener.local_addr()?);
+        let server = tokio::spawn(async move {
+            for n in 1..=2 {
+                let (socket, _) = listener.accept().await?;
+                let mut socket = BufReader::new(socket);
+                let mut ua = false;
+                loop {
+                    let mut line = std::string::String::new();
+                    if socket.read_line(&mut line).await? == 0 || line == "\r\n" {
+                        break;
+                    }
+                    ua |= line.trim().eq_ignore_ascii_case("User-Agent: Clash-Test");
+                }
+                let body = if ua {
+                    STANDARD.encode(format!("hy2://{}@a.invalid:443#Node{n}", std::process::id()))
+                } else {
+                    "unsupported client".to_owned()
+                };
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                socket.get_mut().write_all(response.as_bytes()).await?;
+            }
+            Ok::<_, std::io::Error>(())
+        });
+        let options = PrfOption {
+            user_agent: Some("Clash-Test".into()),
+            timeout_seconds: Some(5),
+            ..Default::default()
+        };
+        for name in ["Node1", "Node2"] {
+            let item = download_subscription(&url, Some(&options), ProxyType::None).await?;
+            let doc: serde_yaml_ng::Value = serde_yaml_ng::from_str(item.body.as_str())?;
+            assert_eq!(doc["proxies"][0]["name"], name);
+            assert_eq!(item.suggested_name.as_deref(), Some("VPN subscription"));
+        }
+        server.await??;
+        Ok(())
+    }
 
     #[tokio::test]
     async fn import_and_refresh_share_subscription_decoding() -> Result<()> {

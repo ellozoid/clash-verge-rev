@@ -147,7 +147,7 @@ impl NetworkManager {
 
     fn context_reqwest_error(err: reqwest::Error, context: &'static str) -> anyhow::Error {
         let legacy_tls = Self::is_legacy_tls_protocol_error(&err);
-        let err = anyhow::Error::new(err).context(context);
+        let err = anyhow::Error::new(err.without_url()).context(context);
 
         if legacy_tls {
             err.context("Subscription server uses legacy TLS; only TLS 1.2/1.3 is supported. TLS 1.0/1.1 is insecure")
