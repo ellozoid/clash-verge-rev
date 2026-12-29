@@ -27,6 +27,10 @@ pub struct RealEnv;
 
 impl RunStateEnv for RealEnv {
     async fn probe_service_version(&self) -> Result<ServiceVersionReply> {
+        // The Windows fork runs its bundled sidecar and never attaches to the upstream service.
+        if cfg!(windows) {
+            anyhow::bail!("Windows sidecar build");
+        }
         // The IPC client would otherwise back off for about two minutes before failing.
         #[cfg(windows)]
         if let Some(reason) = tokio::task::spawn_blocking(crate::core::service::service_stop_reason)
@@ -67,6 +71,9 @@ impl RunStateEnv for RealEnv {
     }
 
     async fn trusted_install_evidence(&self) -> Result<bool> {
+        if cfg!(windows) {
+            return Ok(false);
+        }
         let registered = tokio::task::spawn_blocking(crate::core::service::trusted_service_evidence)
             .await
             .context("service registration probe did not finish")??;
@@ -103,6 +110,9 @@ impl RunStateEnv for RealEnv {
     }
 
     fn run_privileged(&self, action: PendingAction) -> Result<()> {
+        if cfg!(windows) {
+            anyhow::bail!("Service changes disabled. Run Verge App Routing as administrator for TUN.");
+        }
         crate::core::service::run_privileged_service_action(action)
     }
 }

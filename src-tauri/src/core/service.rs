@@ -1791,6 +1791,9 @@ impl ServiceManager {
     }
 
     pub async fn current(&self) -> ServiceStatus {
+        if cfg!(windows) {
+            return ServiceStatus::SidecarAllowed;
+        }
         ServiceStatus::from_run_state(&RUN_STATE.settled().await)
     }
 
