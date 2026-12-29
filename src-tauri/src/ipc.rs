@@ -8,6 +8,7 @@ pub fn builder() -> tauri_specta::Builder<tauri::Wry> {
             tauri_plugin_clash_verge_sysinfo::commands::get_app_uptime,
             tauri_plugin_clash_verge_sysinfo::commands::export_diagnostic_info::<tauri::Wry>,
             crate::app_routes::app_routes,
+            crate::app_routes::route_exit_ip,
             crate::app_routes::save_app_routes,
             crate::app_routes::set_route_health,
             crate::discovery::discover_apps,

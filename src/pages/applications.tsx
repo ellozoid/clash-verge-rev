@@ -36,7 +36,7 @@ import { closeConnection } from 'tauri-plugin-mihomo-api'
 import { BasePage } from '@/components/base'
 import { useConnectionData } from '@/hooks/use-connection-data'
 import { useRouteHealth } from '@/hooks/use-route-health'
-import { saveRoutes, discoverApps } from '@/services/cmds'
+import { saveRoutes, discoverApps, routeExitIp } from '@/services/cmds'
 import { mutate } from '@/services/mutate'
 import {
   type AppRoute,
@@ -52,6 +52,35 @@ import parseTraffic from '@/utils/parse-traffic'
 
 const row = { display: 'flex', gap: 1, alignItems: 'center', flexWrap: 'wrap' }
 const traffic = (value: number) => parseTraffic(value).join(' ')
+
+function ExitCheck({ id, ru }: { id: string; ru: boolean }) {
+  const [result, setResult] = useState('')
+  const [busy, setBusy] = useState(false)
+  async function check() {
+    setBusy(true)
+    setResult('')
+    try {
+      const ip = await routeExitIp(id)
+      setResult(ip + ' · ' + new Date().toLocaleTimeString())
+    } catch {
+      setResult(ru ? 'Не удалось проверить IP' : 'IP check failed')
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <Box sx={row}>
+      <Button size="small" disabled={busy} onClick={() => void check()}>
+        {busy
+          ? '…'
+          : ru
+            ? 'Проверить IP группы через Cloudflare'
+            : 'Check group IP via Cloudflare'}
+      </Button>
+      <Typography variant="caption">{result}</Typography>
+    </Box>
+  )
+}
 
 export default function ApplicationsPage() {
   const { t, i18n } = useTranslation()
@@ -678,9 +707,12 @@ export default function ApplicationsPage() {
                     {stats.matches.length})
                   </Button>
                 </Box>
+                {s.active && s === saved && health.core?.rule && (
+                  <ExitCheck key={a.id + target} id={a.id} ru={ru} />
+                )}
                 <Typography variant="caption">
-                  {target} · HTTPS ✓ {probe?.last ?? '—'} · ×{' '}
-                  {probe?.failures ?? 0}
+                  {target} · {tr('Last HTTPS success', 'Последний успех HTTPS')}{' '}
+                  {probe?.last ?? '—'} · × {probe?.failures ?? 0}
                 </Typography>
                 {Array.from(
                   new Set(stats.matches.map((c) => c.chains.join(' ← '))),

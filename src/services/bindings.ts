@@ -7,6 +7,7 @@ export const commands = {
   setRouteHealth: (status: string) =>
     __TAURI_INVOKE<null>('set_route_health', { status }),
   appRoutes: () => __TAURI_INVOKE<string>('app_routes'),
+  routeExitIp: (id: string) => __TAURI_INVOKE<string>('route_exit_ip', { id }),
   saveAppRoutes: (json: string) =>
     __TAURI_INVOKE<null>('save_app_routes', { json }),
   discoverApps: () => __TAURI_INVOKE<string>('discover_apps'),

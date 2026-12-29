@@ -518,3 +518,5 @@ export const saveRoutes = (settings: RouteSettings) =>
 
 export const setRouteHealth = (status: string) =>
   commands.setRouteHealth(status)
+
+export const routeExitIp = (id: string) => commands.routeExitIp(id)

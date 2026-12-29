@@ -144,7 +144,101 @@ fn pattern(path: &str) -> String {
 }
 
 pub fn apply(config: &mut Mapping) -> Result<()> {
-    render(config, &read()?)
+    let settings = read()?;
+    render(config, &settings)?;
+    add_probe(config, &settings)
+}
+
+const PROBE: &str = "AR-ExitProbe";
+
+// Only the app's local HTTP probe enters these rules. Unmatched probe users cannot
+// fall through to the profile's MATCH rule.
+fn add_probe(config: &mut Mapping, settings: &Settings) -> Result<()> {
+    if !settings.active || settings.apps.is_empty() {
+        return Ok(());
+    }
+    let listeners = config
+        .entry("listeners".into())
+        .or_insert_with(|| Value::Sequence(vec![]))
+        .as_sequence_mut()
+        .ok_or_else(|| anyhow::anyhow!("Invalid listeners"))?;
+    ensure!(
+        !listeners.iter().any(|entry| entry["name"] == PROBE),
+        "Probe listener collision"
+    );
+    let local = std::net::TcpListener::bind(("127.0.0.1", 0))?;
+    let port = local.local_addr()?.port();
+    let mut users = Vec::new();
+    let mut rules = Vec::new();
+    for app in &settings.apps {
+        let group = format!("AR-{}", app.id);
+        let mut bytes = [0u8; 24];
+        getrandom::fill(&mut bytes).map_err(|_| anyhow::anyhow!("Cannot initialize local probe"))?;
+        use base64::Engine as _;
+        let password = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
+        users.push(serde_json::json!({"username":group,"password":password}));
+        rules.push(Value::String(format!(
+            "AND,((IN-NAME,{PROBE}),(IN-USER,{group})),{group}"
+        )));
+    }
+    rules.push(Value::String(format!("IN-NAME,{PROBE},REJECT")));
+    listeners.push(serde_yaml_ng::to_value(serde_json::json!({
+        "name":PROBE,"type":"http","listen":"127.0.0.1","port":port,"users":users
+    }))?);
+    rules.append(
+        config["rules"]
+            .as_sequence_mut()
+            .ok_or_else(|| anyhow::anyhow!("Invalid rules"))?,
+    );
+    config.insert("rules".into(), Value::Sequence(rules));
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn route_exit_ip(id: String) -> Result<String, String> {
+    let group = format!("AR-{id}");
+    let runtime = crate::config::Config::runtime().await.latest_arc();
+    let listener = runtime
+        .config
+        .as_ref()
+        .and_then(|cfg| cfg.get("listeners"))
+        .and_then(Value::as_sequence)
+        .and_then(|ls| ls.iter().find(|l| l["name"] == PROBE && l["listen"] == "127.0.0.1"))
+        .ok_or("Probe unavailable")?;
+    let user = listener["users"]
+        .as_sequence()
+        .and_then(|users| users.iter().find(|u| u["username"] == group.as_str()))
+        .ok_or("Unknown route")?;
+    let port = listener["port"].as_u64().ok_or("Missing port")?;
+    let proxy = reqwest::Proxy::https(format!("http://127.0.0.1:{port}"))
+        .map_err(|_| "Invalid probe")?
+        .basic_auth(&group, user["password"].as_str().ok_or("Probe unavailable")?);
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .proxy(proxy)
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+        .map_err(|_| "Probe unavailable")?;
+    let response = client
+        .get("https://www.cloudflare.com/cdn-cgi/trace")
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status)
+        .map_err(|_| "HTTPS failed")?;
+    let text = response.text().await.map_err(|_| "No response")?;
+    let ip = text
+        .lines()
+        .find_map(|s| s.strip_prefix("ip="))
+        .and_then(|s| s.parse::<std::net::IpAddr>().ok())
+        .ok_or("No IP")?;
+    let loc = text
+        .lines()
+        .find_map(|s| s.strip_prefix("loc="))
+        .filter(|s| s.len() == 2 && s.bytes().all(|b| b.is_ascii_uppercase()))
+        .unwrap_or("??");
+    Ok(format!("{ip} · {loc}"))
 }
 
 fn render(config: &mut Mapping, s: &Settings) -> Result<()> {
@@ -333,6 +427,7 @@ mod tests {
         s.apps[1].server.clear();
         s.apps[1].members = vec!["DE".into(), "NL".into()];
         render(&mut c, &s)?;
+        add_probe(&mut c, &s)?;
         let dir = std::env::temp_dir().join(format!("ar-test-{}", std::process::id()));
         fs::create_dir_all(&dir)?;
         let path = dir.join("config.yaml");
