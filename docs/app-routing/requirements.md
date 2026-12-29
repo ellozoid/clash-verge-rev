@@ -1,0 +1,1 @@
+Windows x64. Independent path-based routes, three modes, country and server picker, per-app fault policy, live diagnostics, local subscription handling, side-by-side installation. Never silently fail open or change host networking.
