@@ -316,3 +316,14 @@ fn xhttp_extra(input: &str, opts: &mut Mapping) -> Result<(), &'static str> {
     }
     Ok(())
 }
+
+#[test]
+fn xhttp_preserves_nested_settings_without_accepting_unknown_security() -> Result<()> {
+    let mut opts = Mapping::new();
+    xhttp_extra(r#"{"noGRPCHeader":true,"xmux":{"maxConcurrency":"2-4"}}"#, &mut opts)
+        .map_err(anyhow::Error::msg)?;
+    assert_eq!(opts["no-grpc-header"], true);
+    assert_eq!(opts["reuse-settings"]["max-concurrency"], "2-4");
+    assert!(xhttp_extra(r#"{"downloadSettings":{"security":"unknown"}}"#, &mut opts).is_err());
+    Ok(())
+}

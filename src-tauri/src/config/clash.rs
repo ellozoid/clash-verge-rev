@@ -293,8 +293,8 @@ fn test_clash_info() {
     fn get_result<S: Into<String>>(port: u16, server: S) -> ClashInfo {
         ClashInfo {
             mixed_port: port,
-            socks_port: 7898,
-            port: 7899,
+            socks_port: 17898,
+            port: 17899,
             server: server.into(),
             secret: None,
         }
