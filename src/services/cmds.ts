@@ -2,6 +2,7 @@ import { Channel } from '@tauri-apps/api/core'
 import dayjs from 'dayjs'
 
 import { showNotice } from '@/services/notice-service'
+import type { Program, RouteSettings } from '@/utils/app-routing'
 import { debugLog } from '@/utils/debug'
 
 import { commands } from './bindings'
@@ -503,3 +504,17 @@ export async function checkMediaUnlock(onComplete: Channel<UnlockItem>) {
 export async function checkMediaUnlockItem(name: string) {
   return commands.checkMediaUnlockItem(name)
 }
+
+export async function readRoutes(): Promise<RouteSettings> {
+  return JSON.parse(await commands.appRoutes())
+}
+
+export async function discoverApps(): Promise<Program[]> {
+  return JSON.parse(await commands.discoverApps())
+}
+
+export const saveRoutes = (settings: RouteSettings) =>
+  commands.saveAppRoutes(JSON.stringify(settings))
+
+export const setRouteHealth = (status: string) =>
+  commands.setRouteHealth(status)

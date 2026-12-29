@@ -1,3 +1,4 @@
+import AppsIcon from '@mui/icons-material/Apps'
 import DnsOutlinedIcon from '@mui/icons-material/DnsOutlined'
 import ForkRightOutlinedIcon from '@mui/icons-material/ForkRightOutlined'
 import HomeOutlinedIcon from '@mui/icons-material/HomeOutlined'
@@ -18,6 +19,7 @@ import SettingsSvg from '@/assets/image/itemicon/settings.svg?react'
 import UnlockSvg from '@/assets/image/itemicon/unlock.svg?react'
 
 import { navigationItems } from './_navigation-meta'
+import ApplicationsPage from './applications'
 import ConnectionsPage from './connections'
 import HomePage from './home'
 import LogsPage from './logs'
@@ -44,6 +46,11 @@ export const navItems: NavigationItem[] = [
     ...navigationItems.proxies,
     icon: [<WifiOutlinedIcon key="mui" />, <ProxiesSvg key="svg" />],
     Component: ProxyPage,
+  },
+  {
+    ...navigationItems.applications,
+    icon: [<AppsIcon key="mui" />, <AppsIcon key="svg" />],
+    Component: ApplicationsPage,
   },
   {
     ...navigationItems.profiles,

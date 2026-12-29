@@ -4,6 +4,12 @@ import { invoke as __TAURI_INVOKE, Channel } from '@tauri-apps/api/core'
 
 /** Commands */
 export const commands = {
+  setRouteHealth: (status: string) =>
+    __TAURI_INVOKE<null>('set_route_health', { status }),
+  appRoutes: () => __TAURI_INVOKE<string>('app_routes'),
+  saveAppRoutes: (json: string) =>
+    __TAURI_INVOKE<null>('save_app_routes', { json }),
+  discoverApps: () => __TAURI_INVOKE<string>('discover_apps'),
   getSystemInfo: () => __TAURI_INVOKE<SystemInfo>('get_system_info'),
   /**  获取应用的运行时间（毫秒） */
   getAppUptime: () => __TAURI_INVOKE<number>('get_app_uptime'),

@@ -2,6 +2,7 @@
   "components": {
     "navigation": {
       "tabs": {
+        "applications": "Applications",
         "home": "Home",
         "proxies": "Proxies",
         "profiles": "Profiles",

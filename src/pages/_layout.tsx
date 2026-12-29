@@ -14,6 +14,7 @@ import {
   WindowResizeHandles,
 } from '@/components/layout/window-controller'
 import { useI18n } from '@/hooks/use-i18n'
+import { useRouteMonitor } from '@/hooks/use-route-health'
 import { useVerge } from '@/hooks/use-verge'
 import { useWindowDecorations } from '@/hooks/use-window'
 import { useEventBus } from '@/services/bus'
@@ -80,6 +81,7 @@ const resolveDayjsLocale = (language: string) => {
 const OS = getSystem()
 
 const Layout = () => {
+  const monitor = useRouteMonitor()
   const mode = useThemeMode()
   const isDark = mode !== 'light'
   const { theme } = useCustomTheme()
@@ -194,7 +196,7 @@ const Layout = () => {
             <div className="the-bar"></div>
             <div className="the-content">
               <BaseErrorBoundary>
-                <Outlet />
+                <Outlet context={monitor} />
               </BaseErrorBoundary>
             </div>
           </div>
